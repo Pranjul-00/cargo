@@ -64,25 +64,12 @@ pub fn exec(gctx: &mut GlobalContext, args: &ArgMatches) -> CliResult {
 
     match find_builtin_cmd(&lookup_parts) {
         Ok(path) => {
-            let man_page_name = path.join("-");
-            if try_help(&man_page_name)? {
-                return Ok(());
-            }
-            crate::execute_internal_subcommand(
-                gctx,
-                &[OsStr::new(&man_page_name), OsStr::new("--help")],
-            )?;
+            show_builtin_help(gctx, &path)?;
         }
         Err(FindError::UnknownCommand(cmd)) => {
             if lookup_parts.len() == 1 {
-                if let Some(man_page_name) = find_builtin_cmd_dash_joined(cmd) {
-                    if try_help(&man_page_name)? {
-                        return Ok(());
-                    }
-                    crate::execute_internal_subcommand(
-                        gctx,
-                        &[OsStr::new(&man_page_name), OsStr::new("--help")],
-                    )?;
+                if let Some(path) = find_builtin_cmd_dash_joined(cmd) {
+                    show_builtin_help(gctx, &path)?;
                 } else {
                     crate::execute_external_subcommand(
                         gctx,
@@ -112,6 +99,16 @@ pub fn exec(gctx: &mut GlobalContext, args: &ArgMatches) -> CliResult {
     }
 
     Ok(())
+}
+
+fn show_builtin_help(gctx: &GlobalContext, path: &[String]) -> CliResult {
+    let man_page_name = path.join("-");
+    if try_help(&man_page_name)? {
+        return Ok(());
+    }
+    let mut args: Vec<&OsStr> = path.iter().map(OsStr::new).collect();
+    args.push(OsStr::new("--help"));
+    crate::execute_internal_subcommand(gctx, &args)
 }
 
 fn try_help(subcommand: &str) -> CargoResult<bool> {
@@ -178,7 +175,7 @@ enum FindError<'a> {
     },
 }
 
-/// Finds a auiltin command.
+/// Finds a builtin command.
 fn find_builtin_cmd<'a>(parts: &[&'a str]) -> Result<Vec<String>, FindError<'a>> {
     let Some((first, rest)) = parts.split_first() else {
         return Err(FindError::UnknownCommand(""));
@@ -217,7 +214,7 @@ fn find_builtin_cmd<'a>(parts: &[&'a str]) -> Result<Vec<String>, FindError<'a>>
     Ok(path)
 }
 
-fn find_builtin_cmd_dash_joined(s: &str) -> Option<String> {
+fn find_builtin_cmd_dash_joined(s: &str) -> Option<Vec<String>> {
     let builtins = super::builtin();
 
     for cmd in builtins.iter() {
@@ -229,17 +226,18 @@ fn find_builtin_cmd_dash_joined(s: &str) -> Option<String> {
 }
 
 /// Tries to match a single dash-joined argument against commands
-fn try_match_cmd(cmd: &Command, arg: &str) -> Option<String> {
+fn try_match_cmd(cmd: &Command, arg: &str) -> Option<Vec<String>> {
     let name = cmd.get_name();
 
     if arg == name || cmd.get_all_aliases().any(|alias| alias == arg) {
-        return Some(name.to_string());
+        return Some(vec![name.to_string()]);
     }
 
     if let Some(rest) = arg.strip_prefix(name).and_then(|r| r.strip_prefix('-')) {
         for cmd in cmd.get_subcommands() {
-            if let Some(sub_cmds) = try_match_cmd(cmd, rest) {
-                return Some(format!("{name}-{sub_cmds}"));
+            if let Some(mut sub_cmds) = try_match_cmd(cmd, rest) {
+                sub_cmds.insert(0, name.to_string());
+                return Some(sub_cmds);
             }
         }
     }
@@ -247,8 +245,9 @@ fn try_match_cmd(cmd: &Command, arg: &str) -> Option<String> {
     for alias in cmd.get_all_aliases() {
         if let Some(rest) = arg.strip_prefix(alias).and_then(|r| r.strip_prefix('-')) {
             for cmd in cmd.get_subcommands() {
-                if let Some(sub_cmds) = try_match_cmd(cmd, rest) {
-                    return Some(format!("{name}-{sub_cmds}"));
+                if let Some(mut sub_cmds) = try_match_cmd(cmd, rest) {
+                    sub_cmds.insert(0, name.to_string());
+                    return Some(sub_cmds);
                 }
             }
         }

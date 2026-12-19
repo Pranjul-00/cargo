@@ -9,7 +9,7 @@ fn case() {
         .arg("help")
         .arg("report-timings")
         .assert()
-        .code(101)
+        .success()
         .stdout_eq(file!["stdout.term.svg"])
         .stderr_eq(file!["stderr.term.svg"]);
 }
