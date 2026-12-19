@@ -2,6 +2,8 @@ mod help;
 mod nested_alias_dash_joined;
 mod nested_cmd;
 mod nested_cmd_dash_joined;
+mod nested_cmd_fallback;
+mod nested_cmd_fallback_dash_joined;
 mod nested_cmd_suggestion;
 mod nested_cmd_with_extra_flags;
 mod nested_subcommand_suggestion;
