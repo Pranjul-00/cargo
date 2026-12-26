@@ -861,15 +861,11 @@ impl<'gctx> Workspace<'gctx> {
 
         let members_paths = workspace_config
             .members_paths(workspace_config.members.as_deref().unwrap_or_default())?;
-        let default_members_paths = if root_manifest_path == self.current_manifest {
-            if let Some(ref default) = workspace_config.default_members {
-                Some(workspace_config.members_paths(default)?)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let default_members_paths = workspace_config
+            .default_members
+            .as_deref()
+            .map(|default| workspace_config.members_paths(default))
+            .transpose()?;
 
         for (path, glob) in &members_paths {
             self.find_path_deps(&path.join("Cargo.toml"), &root_manifest_path, false)
@@ -886,6 +882,9 @@ impl<'gctx> Workspace<'gctx> {
 
         self.find_path_deps(&root_manifest_path, &root_manifest_path, false)?;
 
+        // Validate configured defaults for every invocation, but only select
+        // them when the current manifest is the workspace root.
+        let at_root = self.current_manifest == root_manifest_path;
         if let Some(default) = default_members_paths {
             for (path, default_member_glob) in default {
                 let normalized_path = paths::normalize_path(&path);
@@ -912,9 +911,15 @@ impl<'gctx> Workspace<'gctx> {
                         root_manifest_path.display(),
                     )
                 }
-                self.default_members.push(manifest_path)
+                if at_root {
+                    self.default_members.push(manifest_path);
+                }
             }
-        } else if self.is_virtual() {
+            if at_root {
+                return Ok(());
+            }
+        }
+        if self.is_virtual() {
             self.default_members = self.members.iter().cloned().collect();
         } else {
             self.default_members.push(self.current_manifest.clone())
@@ -1985,39 +1990,35 @@ impl WorkspaceRootConfig {
         !explicit_member && excluded
     }
 
-    /// Checks if the path is explicitly listed as a workspace member.
-    ///
-    /// Returns `true` ONLY if:
-    /// - The path is the workspace root manifest itself, or
-    /// - The path matches one of the explicit `members` patterns
-    ///
-    /// NOTE: This does NOT check for implicit path dependency membership.
-    /// A `false` return does NOT mean the package is definitely not a member -
-    /// it could still be a member via path dependencies. Callers should fallback
-    /// to full workspace loading when this returns `false`.
-    fn is_explicitly_listed_member(&self, manifest_path: &Path) -> bool {
-        let root_manifest = self.root_dir.join("Cargo.toml");
-        if manifest_path == root_manifest {
+    /// Can we establish membership without loading path dependencies?
+    /// If in doubt, let full workspace loading validate the defaults.
+    fn can_locate_from_member(&self, manifest_path: &Path) -> bool {
+        let Some(members) = &self.members else {
+            return false;
+        };
+        let Ok(expanded) = self.members_paths(members) else {
+            return false;
+        };
+        let manifest = paths::normalize_path(manifest_path);
+        if !expanded
+            .iter()
+            .any(|(path, _)| manifest.parent() == Some(&paths::normalize_path(path)))
+        {
+            return false;
+        }
+
+        let Some(defaults) = &self.default_members else {
             return true;
-        }
-        match self.members {
-            Some(ref members) => {
-                // Use members_paths to properly expand glob patterns
-                let Ok(expanded_members) = self.members_paths(members) else {
-                    return false;
-                };
-                // Normalize the manifest path for comparison
-                let normalized_manifest = paths::normalize_path(manifest_path);
-                expanded_members.iter().any(|(member_path, _)| {
-                    // Normalize the member path as glob expansion may leave ".." components
-                    let normalized_member = paths::normalize_path(member_path);
-                    // Compare the manifest's parent directory with the member path exactly
-                    // instead of using starts_with to avoid matching nested directories
-                    normalized_manifest.parent() == Some(normalized_member.as_path())
-                })
-            }
-            None => false,
-        }
+        };
+        let Ok(defaults) = self.members_paths(defaults) else {
+            return false;
+        };
+        // A default outside the explicit list might still be a path dependency.
+        // Let find_members handle that case and excluded directories.
+        let listed: HashSet<_> = expanded.iter().map(|(path, _)| path).collect();
+        defaults
+            .iter()
+            .all(|(path, _)| listed.contains(path) && path.join("Cargo.toml").is_file())
     }
 
     fn has_members_list(&self) -> bool {
@@ -2125,10 +2126,8 @@ pub fn find_workspace_root(
 
 /// Finds the workspace root for a manifest, with minimal verification.
 ///
-/// This is similar to `find_workspace_root`, but additionally verifies that the
-/// package and workspace agree on each other:
-/// - If the package has an explicit `package.workspace` pointer, it is trusted
-/// - Otherwise, the workspace must include the package in its `members` list
+/// Fall back to full workspace loading for implicit members and when
+/// `default-members` needs validation against the complete membership.
 pub fn find_workspace_root_with_membership_check(
     manifest_path: &Path,
     gctx: &GlobalContext,
@@ -2156,8 +2155,8 @@ pub fn find_workspace_root_with_membership_check(
 
             // Verify the workspace includes this package in its members
             if let WorkspaceConfig::Root(ref root_config) = *ws_manifest.workspace_config() {
-                if root_config.is_explicitly_listed_member(manifest_path)
-                    && !root_config.is_excluded(manifest_path)
+                if !root_config.is_excluded(manifest_path)
+                    && root_config.can_locate_from_member(manifest_path)
                 {
                     return Ok(Some(ws_manifest_path));
                 }
@@ -2166,19 +2165,24 @@ pub fn find_workspace_root_with_membership_check(
             Ok(None)
         }
         WorkspaceConfig::Member { root: None } => {
-            // No explicit pointer, walk up with membership validation
-            find_workspace_root_with_loader(manifest_path, gctx, |candidate_manifest_path| {
-                let source_id = SourceId::for_manifest_path(candidate_manifest_path)?;
-                let manifest = read_manifest(candidate_manifest_path, source_id, gctx)?;
-                if let WorkspaceConfig::Root(ref root_config) = *manifest.workspace_config() {
-                    if root_config.is_explicitly_listed_member(manifest_path)
-                        && !root_config.is_excluded(manifest_path)
-                    {
-                        return Ok(Some(candidate_manifest_path.to_path_buf()));
+            let root = find_workspace_root_with_loader(manifest_path, gctx, |path| {
+                let source_id = SourceId::for_manifest_path(path)?;
+                let manifest = read_manifest(path, source_id, gctx)?;
+                Ok(match manifest.workspace_config() {
+                    WorkspaceConfig::Root(config) if !config.is_excluded(manifest_path) => {
+                        Some(path.to_path_buf())
                     }
-                }
-                Ok(None)
-            })
+                    _ => None,
+                })
+            })?;
+
+            // Inheriting a workspace field can cache the root before the
+            // lookup, bypassing the loader callback. Check both cases here.
+            Ok(root.filter(|path| {
+                path.parent()
+                    .and_then(|dir| gctx.ws_roots().get(dir).cloned())
+                    .is_some_and(|config| config.can_locate_from_member(manifest_path))
+            }))
         }
     }
 }

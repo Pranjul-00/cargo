@@ -968,9 +968,10 @@ for workspace at `[ROOT]/foo/Cargo.toml`.
 "#]])
         .run();
     p.cargo("check --manifest-path bar/Cargo.toml")
+        .with_status(101)
         .with_stderr_data(str![[r#"
-[CHECKING] bar v0.1.0 ([ROOT]/foo/bar)
-[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+[ERROR] package `[ROOT]/foo/something-else` is listed in default-members but is not a member
+for workspace at `[ROOT]/foo/Cargo.toml`.
 
 "#]])
         .run();

@@ -409,14 +409,12 @@ fn invalid_default_members_from_member() {
     for member in ["plain", "pointer", "inherited"] {
         p.cargo("locate-project --workspace")
             .cwd(member)
-            .with_stdout_data(
-                str![[r#"
-{
-  "root": "[ROOT]/foo/Cargo.toml"
-}
-"#]]
-                .is_json(),
-            )
+            .with_status(101)
+            .with_stderr_data(str![[r#"
+[ERROR] package `[ROOT]/foo/missing` is listed in default-members but is not a member
+for workspace at `[ROOT]/foo/Cargo.toml`.
+
+"#]])
             .run();
     }
 }
