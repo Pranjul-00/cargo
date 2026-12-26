@@ -375,6 +375,53 @@ for workspace at `[ROOT]/foo/Cargo.toml`.
 }
 
 #[cargo_test]
+fn invalid_default_members_from_member() {
+    let p = project()
+        .file(
+            "Cargo.toml",
+            r#"
+                [workspace]
+                members = ["plain", "pointer", "inherited"]
+                default-members = ["missing"]
+
+                [workspace.package]
+                version = "0.1.0"
+            "#,
+        )
+        .file(
+            "plain/Cargo.toml",
+            "[package]\nname = 'plain'\nversion = '0.1.0'",
+        )
+        .file("plain/src/lib.rs", "")
+        .file(
+            "pointer/Cargo.toml",
+            "[package]\nname = 'pointer'\nversion = '0.1.0'\nworkspace = '..'",
+        )
+        .file("pointer/src/lib.rs", "")
+        .file(
+            "inherited/Cargo.toml",
+            "[package]\nname = 'inherited'\nversion.workspace = true",
+        )
+        .file("inherited/src/lib.rs", "")
+        .build();
+
+    // Inheriting a field loads the workspace root while parsing the member.
+    for member in ["plain", "pointer", "inherited"] {
+        p.cargo("locate-project --workspace")
+            .cwd(member)
+            .with_stdout_data(
+                str![[r#"
+{
+  "root": "[ROOT]/foo/Cargo.toml"
+}
+"#]]
+                .is_json(),
+            )
+            .run();
+    }
+}
+
+#[cargo_test]
 fn workspace_default_members_and_exclude() {
     let p = project()
         .file(

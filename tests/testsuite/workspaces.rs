@@ -967,6 +967,13 @@ for workspace at `[ROOT]/foo/Cargo.toml`.
 
 "#]])
         .run();
+    p.cargo("check --manifest-path bar/Cargo.toml")
+        .with_stderr_data(str![[r#"
+[CHECKING] bar v0.1.0 ([ROOT]/foo/bar)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
 }
 
 #[cargo_test]
